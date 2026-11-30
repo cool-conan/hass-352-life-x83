@@ -1,6 +1,9 @@
 import sys
+import json
+import stat
 import unittest
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import mock
 
@@ -9,18 +12,23 @@ sys.path.insert(0, str(HOME_ASSISTANT_DIR))
 
 try:
     from homeassistant import loader
+    from homeassistant.components.fan import FanEntityFeature
+    from homeassistant.const import EntityCategory
     from homeassistant.core import HomeAssistant
     from homeassistant.data_entry_flow import FlowResultType
+    from homeassistant.exceptions import HomeAssistantError
     from homeassistant.helpers.selector import TextSelector, TextSelectorType
 except ImportError as error:
     raise unittest.SkipTest("Home Assistant is not installed") from error
 
 import custom_components.life352_x83 as integration_module
-from custom_components.life352_x83 import binary_sensor, number, select, sensor, switch
-from custom_components.life352_x83.config_flow import X83ConfigFlow, _schema
+from custom_components.life352_x83 import binary_sensor, fan, sensor, switch
+from custom_components.life352_x83.config_flow import X83ConfigFlow, X83OptionsFlow, _schema
 from custom_components.life352_x83.const import DOMAIN, PLATFORMS
 from custom_components.life352_x83.coordinator import X83Coordinator
+from custom_components.life352_x83.errors import AuthenticationError, CannotConnectError
 from custom_components.life352_x83.protocol import X83State
+from custom_components.life352_x83.session import X83SessionRenewal, login_store
 
 
 class HomeAssistantCompatibilityTest(unittest.IsolatedAsyncioTestCase):
@@ -38,7 +46,7 @@ class HomeAssistantCompatibilityTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(str(integration.version), "1.0.0")
         self.assertTrue(integration.has_branding)
         self.assertEqual(X83ConfigFlow.VERSION, 1)
-        self.assertNotIn("async_get_options_flow", X83ConfigFlow.__dict__)
+        self.assertTrue(X83ConfigFlow.async_supports_options_flow(mock.sentinel.entry))
 
     async def test_login_form_uses_supported_phone_and_password_selectors(self):
         schema = _schema()
@@ -80,39 +88,115 @@ class HomeAssistantCompatibilityTest(unittest.IsolatedAsyncioTestCase):
         hass = SimpleNamespace(data={DOMAIN: {entry.entry_id: coordinator}})
         entities = []
 
+        await fan.async_setup_entry(hass, entry, entities.extend)
         await switch.async_setup_entry(hass, entry, entities.extend)
-        await select.async_setup_entry(hass, entry, entities.extend)
-        await number.async_setup_entry(hass, entry, entities.extend)
         await sensor.async_setup_entry(hass, entry, entities.extend)
         await binary_sensor.async_setup_entry(hass, entry, entities.extend)
 
-        self.assertEqual(len(entities), 7)
+        self.assertEqual(len(entities), 4)
         self.assertTrue(entities[0].is_on)
         self.assertTrue(entities[0].available)
+        self.assertEqual(entities[0].percentage, 50)
+        self.assertEqual(entities[0].preset_mode, "auto")
+        self.assertEqual(entities[0].speed_count, 6)
+        self.assertEqual(entities[0].preset_modes, ["auto", "turbo", "sleep"])
+        self.assertEqual(
+            entities[0].supported_features,
+            FanEntityFeature.SET_SPEED
+            | FanEntityFeature.PRESET_MODE
+            | FanEntityFeature.TURN_ON
+            | FanEntityFeature.TURN_OFF,
+        )
         self.assertTrue(entities[1].is_on)
-        self.assertEqual(entities[2].current_option, "auto")
-        self.assertEqual(entities[3].native_value, 3)
-        self.assertEqual(entities[4].native_value, 12)
-        self.assertEqual(entities[5].native_value, 3)
-        self.assertTrue(entities[6].is_on)
-        for entity in entities[:4]:
-            self.assertTrue(entity.available)
+        self.assertEqual(entities[2].native_value, 12)
+        self.assertTrue(entities[3].is_on)
+        self.assertEqual(entities[3].entity_category, EntityCategory.DIAGNOSTIC)
+        self.assertTrue(
+            all(entity.device_info == entities[0].device_info for entity in entities)
+        )
 
         coordinator.data = X83State.offline()
         self.assertTrue(entities[0].available)
-        for entity in entities[1:6]:
+        for entity in entities[1:3]:
             self.assertFalse(entity.available)
-        self.assertTrue(entities[6].available)
-        self.assertFalse(entities[6].is_on)
+        self.assertTrue(entities[3].available)
+        self.assertFalse(entities[3].is_on)
 
-    async def test_power_switch_stays_available_after_refresh_failure(self):
+    async def test_options_do_not_save_password_in_config_entry(self):
+        flow = X83OptionsFlow()
+        flow.hass = SimpleNamespace(data={})
+        entry = SimpleNamespace(options={}, data={"username": "member"}, entry_id="entry")
+        store = SimpleNamespace(async_save=mock.AsyncMock(), async_remove=mock.AsyncMock())
+        with (
+            mock.patch.object(X83OptionsFlow, "config_entry", entry),
+            mock.patch("custom_components.life352_x83.config_flow.login_store", return_value=store),
+        ):
+            result = await flow.async_step_init({"auto_relogin": True, "password": "fixture"})
+            self.assertEqual(result["data"], {"auto_relogin": True})
+            store.async_save.assert_awaited_once_with(
+                {"username": "member", "password": "fixture"}
+            )
+            await flow.async_step_init({"auto_relogin": False})
+            store.async_remove.assert_awaited_once()
+
+    async def test_renewal_updates_token_and_limits_attempts_across_reloads(self):
+        config_entries = SimpleNamespace(async_update_entry=mock.Mock())
+        hass = SimpleNamespace(data={}, config_entries=config_entries)
+        entry = SimpleNamespace(
+            entry_id="entry", options={"auto_relogin": True},
+            data={"username": "member", "air_token": "old", "device_type": 2},
+        )
+        store = SimpleNamespace(
+            async_load=mock.AsyncMock(return_value={"username": "member", "password": "fixture"})
+        )
+        module = "custom_components.life352_x83.session"
+        with (
+            mock.patch(f"{module}.login_store", return_value=store),
+            mock.patch(f"{module}.async_get_clientsession"),
+            mock.patch(f"{module}.X83Authenticator") as authenticator,
+        ):
+            login = authenticator.return_value.async_login_for_token = mock.AsyncMock(
+                return_value="new"
+            )
+            self.assertEqual(await X83SessionRenewal(hass, entry).async_renew(), "new")
+            with self.assertRaisesRegex(CannotConnectError, "waiting to retry"):
+                await X83SessionRenewal(hass, entry).async_renew()
+            login.assert_awaited_once_with("member", "fixture")
+            config_entries.async_update_entry.assert_called_once_with(
+                entry, data={**entry.data, "air_token": "new"}
+            )
+
+    async def test_existing_password_migrates_to_restricted_storage(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory) / ".storage"
+            root.mkdir()
+            legacy = root / "life352_x83.login.entry"
+            credentials = {"username": "shared", "password": "fixture"}
+            legacy.write_text(json.dumps({
+                "key": "life352_x83.login.entry", "version": 1,
+                "minor_version": 1, "data": credentials,
+            }))
+            legacy.chmod(0o777)
+            hass = HomeAssistant(directory)
+            store = login_store(hass, SimpleNamespace(entry_id="entry"))
+            self.assertEqual(await store.async_load(), credentials)
+            restricted = root / "life352_x83_credentials"
+            password_file = restricted / "login.entry"
+            self.assertEqual(stat.S_IMODE(restricted.stat().st_mode), 0o700)
+            self.assertEqual(stat.S_IMODE(password_file.stat().st_mode), 0o600)
+            self.assertFalse(legacy.exists())
+            self.assertEqual(await store.async_load(), credentials)
+            await store.async_remove()
+            self.assertFalse(password_file.exists())
+
+    async def test_fan_stays_available_after_refresh_failure(self):
         coordinator = SimpleNamespace(
             data=X83State.offline(),
             last_update_success=False,
             config_entry=SimpleNamespace(data={}),
         )
         entry = SimpleNamespace(entry_id="entry", unique_id="device")
-        entity = switch.X83PowerSwitch(coordinator, entry)
+        entity = fan.X83AirPurifierFan(coordinator, entry)
 
         self.assertTrue(entity.available)
         self.assertFalse(entity.is_on)
@@ -157,6 +241,22 @@ class HomeAssistantCompatibilityTest(unittest.IsolatedAsyncioTestCase):
                 client_method.assert_awaited_once_with(expected)
                 self.assertIs(coordinator.data, returned_state)
 
+    async def test_control_auth_failure_starts_reauth_immediately(self):
+        hass = HomeAssistant(str(HOME_ASSISTANT_DIR))
+        entry = SimpleNamespace(
+            async_on_unload=lambda callback: None,
+            async_start_reauth=mock.Mock(),
+        )
+        client = SimpleNamespace(
+            async_set_power=mock.AsyncMock(side_effect=AuthenticationError("rejected"))
+        )
+        coordinator = X83Coordinator(hass, entry, client)
+
+        with self.assertRaisesRegex(HomeAssistantError, "Reauthenticate"):
+            await coordinator.async_set_power(True)
+
+        entry.async_start_reauth.assert_called_once_with(hass)
+
     async def test_setup_failure_closes_client_and_removes_coordinator(self):
         fake_client = SimpleNamespace(async_close=mock.AsyncMock())
         fake_coordinator = SimpleNamespace(
@@ -168,10 +268,15 @@ class HomeAssistantCompatibilityTest(unittest.IsolatedAsyncioTestCase):
                 side_effect=ImportError("platform failed")
             ),
         )
-        hass = SimpleNamespace(data={}, config_entries=config_entries)
+        hass = SimpleNamespace(
+            data={},
+            config_entries=config_entries,
+            async_add_executor_job=mock.AsyncMock(return_value=mock.sentinel.ssl_context),
+        )
         entry = SimpleNamespace(
             entry_id="entry",
             title="352-life",
+            options={},
             data={
                 "air_token": "token",
                 "device_mac": "001122334455",
@@ -202,10 +307,15 @@ class HomeAssistantCompatibilityTest(unittest.IsolatedAsyncioTestCase):
             async_update_entry=mock.Mock(),
             async_forward_entry_setups=mock.AsyncMock(),
         )
-        hass = SimpleNamespace(data={}, config_entries=config_entries)
+        hass = SimpleNamespace(
+            data={},
+            config_entries=config_entries,
+            async_add_executor_job=mock.AsyncMock(return_value=mock.sentinel.ssl_context),
+        )
         entry = SimpleNamespace(
             entry_id="entry",
             title="352-life",
+            options={},
             data={
                 "air_token": "token",
                 "device_mac": "001122334455",
@@ -218,7 +328,7 @@ class HomeAssistantCompatibilityTest(unittest.IsolatedAsyncioTestCase):
         with mock.patch(
             "custom_components.life352_x83.client.X83CloudClient",
             return_value=fake_client,
-        ), mock.patch(
+        ) as create_client, mock.patch(
             "custom_components.life352_x83.coordinator.X83Coordinator",
             return_value=fake_coordinator,
         ):
@@ -227,6 +337,10 @@ class HomeAssistantCompatibilityTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result)
         self.assertIs(hass.data[DOMAIN][entry.entry_id], fake_coordinator)
         fake_client.async_close.assert_not_awaited()
+        hass.async_add_executor_job.assert_awaited_once()
+        self.assertIs(
+            create_client.call_args.kwargs["ssl_context"], mock.sentinel.ssl_context
+        )
         config_entries.async_update_entry.assert_not_called()
 
 

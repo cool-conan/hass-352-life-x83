@@ -12,7 +12,7 @@
       },
       "reauth_confirm": {
         "title": "Reauthenticate 352-life",
-        "description": "Logging in invalidates the existing 352Life App session for this account. Use a spare member account to which the device has been shared. Home Assistant never retries a password login automatically.",
+        "description": "Logging in invalidates the existing 352Life App session for this account. Use a spare member account to which the device has been shared.",
         "data": {
           "username": "Phone number",
           "password": "Password"
@@ -32,26 +32,30 @@
       "reauth_successful": "Reauthentication succeeded."
     }
   },
-  "entity": {
-    "switch": {
-      "power": { "name": "Power" },
-      "light": { "name": "Display light" }
-    },
-    "select": {
-      "mode": {
-        "name": "Operating mode",
-        "state": {
-          "auto": "Auto",
-          "turbo": "Turbo",
-          "sleep": "Sleep",
-          "manual": "Manual"
+  "options": {
+    "step": {
+      "init": {
+        "title": "Automatic sign-in",
+        "description": "When the 352 cloud rejects a session, Home Assistant signs in using the saved password. Signing in invalidates the 352Life App session for this account. Leave the password blank to keep the saved password. Turning this option off removes the saved password.",
+        "data": {
+          "auto_relogin": "Automatically sign in again",
+          "password": "Password for the configured member account"
         }
       }
     },
-    "number": { "speed_control": { "name": "Fan speed" } },
+    "error": {
+      "password_required": "Enter the member account password to enable automatic sign-in."
+    }
+  },
+  "entity": {
+    "fan": {
+      "air_purifier": { "name": "Air purifier" }
+    },
+    "switch": {
+      "light": { "name": "Display light" }
+    },
     "sensor": {
-      "pm25": { "name": "PM2.5" },
-      "speed": { "name": "Fan speed level" }
+      "pm25": { "name": "PM2.5" }
     },
     "binary_sensor": { "online": { "name": "Connectivity" } }
   }

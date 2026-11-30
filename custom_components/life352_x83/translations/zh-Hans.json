@@ -12,7 +12,7 @@
       },
       "reauth_confirm": {
         "title": "重新认证 352-life",
-        "description": "登录后，原设备上的 352Life App 登录态会失效。建议使用备用的设备共享成员账号进行登录。Home Assistant 不会自动重试密码登录。",
+        "description": "登录后，原设备上的 352Life App 登录态会失效。建议使用备用的设备共享成员账号进行登录。",
         "data": {
           "username": "手机号码",
           "password": "密码"
@@ -32,26 +32,30 @@
       "reauth_successful": "重新认证成功。"
     }
   },
-  "entity": {
-    "switch": {
-      "power": { "name": "电源" },
-      "light": { "name": "显示灯光" }
-    },
-    "select": {
-      "mode": {
-        "name": "运行模式",
-        "state": {
-          "auto": "自动",
-          "turbo": "强力",
-          "sleep": "睡眠",
-          "manual": "手动"
+  "options": {
+    "step": {
+      "init": {
+        "title": "自动重新登录",
+        "description": "打开后，352 云端拒绝旧会话时，Home Assistant 会用保存的密码重新登录。重新登录会使同一账号在 352Life App 中的会话失效。已保存密码时，留空可继续使用该密码。关闭会删除保存的密码。",
+        "data": {
+          "auto_relogin": "自动重新登录",
+          "password": "当前共享账号的密码"
         }
       }
     },
-    "number": { "speed_control": { "name": "风速控制" } },
+    "error": {
+      "password_required": "首次开启时请输入当前共享账号的密码。"
+    }
+  },
+  "entity": {
+    "fan": {
+      "air_purifier": { "name": "空气净化器" }
+    },
+    "switch": {
+      "light": { "name": "显示灯光" }
+    },
     "sensor": {
-      "pm25": { "name": "PM2.5" },
-      "speed": { "name": "风速档位" }
+      "pm25": { "name": "PM2.5" }
     },
     "binary_sensor": { "online": { "name": "连接状态" } }
   }

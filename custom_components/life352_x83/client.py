@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import logging
+import socket
 import ssl
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 
 from .errors import (
     AuthenticationError,
@@ -44,6 +46,7 @@ RESPONSE_TIMEOUT_SECONDS = 6.0
 MAX_SKIPPED_FRAMES = 16
 CONTROL_INTERVAL_SECONDS = 0.150
 CLOSE_TIMEOUT_SECONDS = 1.0
+_LOGGER = logging.getLogger(__name__)
 
 
 def verified_tls_context() -> ssl.SSLContext:
@@ -54,18 +57,31 @@ def verified_tls_context() -> ssl.SSLContext:
 
 
 class X83CloudClient:
-    """Own one serialized work-server stream and never perform password login."""
+    """Own one serialized work-server stream."""
 
-    def __init__(self, token: str, fields: DeviceProtocolFields) -> None:
+    def __init__(
+        self,
+        token: str,
+        fields: DeviceProtocolFields,
+        *,
+        ssl_context: ssl.SSLContext | None = None,
+        renew_session: Callable[[], Awaitable[str]] | None = None,
+    ) -> None:
         if not token:
             raise AuthenticationError("persisted old-352 session is missing")
         self._token = token
         self._fields = fields
-        self._context = verified_tls_context()
+        self._context = (
+            ssl_context if ssl_context is not None else verified_tls_context()
+        )
+        self._renew_session = renew_session
         self._reader: asyncio.StreamReader | None = None
         self._writer: asyncio.StreamWriter | None = None
         self._lock = asyncio.Lock()
         self._protocol_index = 0
+        self._reconnecting = False
+        self._session_rejected = False
+        self._last_online: bool | None = None
 
     def _next_index(self) -> int:
         result = self._protocol_index
@@ -73,7 +89,7 @@ class X83CloudClient:
         return result
 
     async def _open_verified(
-        self, host: str, port: int
+        self, host: str, port: int, *, stage: str
     ) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
         try:
             return await asyncio.wait_for(
@@ -85,10 +101,16 @@ class X83CloudClient:
                 ),
                 timeout=CONNECT_TIMEOUT_SECONDS,
             )
-        except (OSError, ssl.SSLError, asyncio.TimeoutError) as error:
-            raise CannotConnectError(
-                "legacy cloud TLS connection or certificate verification failed"
-            ) from error
+        except asyncio.TimeoutError as error:
+            raise CannotConnectError(f"{stage} connection timed out") from error
+        except socket.gaierror as error:
+            raise CannotConnectError(f"{stage} DNS lookup failed") from error
+        except ssl.SSLCertVerificationError as error:
+            raise CannotConnectError(f"{stage} certificate verification failed") from error
+        except ssl.SSLError as error:
+            raise CannotConnectError(f"{stage} TLS handshake failed") from error
+        except OSError as error:
+            raise CannotConnectError(f"{stage} TCP connection failed") from error
 
     async def _receive_frame(
         self, reader: asyncio.StreamReader, timeout: float = RESPONSE_TIMEOUT_SECONDS
@@ -107,10 +129,10 @@ class X83CloudClient:
             suffix = await asyncio.wait_for(
                 reader.readexactly(total_length - 9), timeout=max(0.05, remaining)
             )
-        except (asyncio.IncompleteReadError, ConnectionError, OSError) as error:
-            raise CannotConnectError("legacy cloud connection closed early") from error
         except asyncio.TimeoutError as error:
             raise CannotConnectError("legacy cloud response timed out") from error
+        except (asyncio.IncompleteReadError, OSError) as error:
+            raise CannotConnectError("legacy cloud connection closed early") from error
         frame = prefix + suffix
         if frame[16] == ABNORMAL_LOGIN:
             raise AuthenticationError("legacy cloud rejected the persisted session")
@@ -119,8 +141,10 @@ class X83CloudClient:
     async def _drain_writer(self, writer: asyncio.StreamWriter) -> None:
         """Normalize a write-side disconnect into the bounded retry path."""
         try:
-            await writer.drain()
-        except (ConnectionError, OSError, ssl.SSLError) as error:
+            await asyncio.wait_for(writer.drain(), timeout=RESPONSE_TIMEOUT_SECONDS)
+        except asyncio.TimeoutError as error:
+            raise CannotConnectError("legacy cloud write timed out") from error
+        except OSError as error:
             writer.close()
             raise CannotConnectError(
                 "legacy cloud connection closed while sending"
@@ -137,7 +161,10 @@ class X83CloudClient:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
-            frame = await self._receive_frame(reader, remaining)
+            try:
+                frame = await self._receive_frame(reader, remaining)
+            except CannotConnectError as error:
+                raise CannotConnectError(f"{response_name}: {error}") from error
             if predicate(frame):
                 return frame
         raise CannotConnectError(
@@ -162,14 +189,16 @@ class X83CloudClient:
             pass
 
     async def _get_work_endpoint(self) -> tuple[str, int]:
-        reader, writer = await self._open_verified(LOAD_BALANCER_HOST, TCP_PORT)
+        reader, writer = await self._open_verified(
+            LOAD_BALANCER_HOST, TCP_PORT, stage="352 load balancer"
+        )
         try:
             writer.write(build_get_work_server_frame(self._next_index()))
             await self._drain_writer(writer)
             response = await self._wait_for_frame(
                 reader,
                 lambda frame: len(frame) > 16 and frame[16] == GET_WORK_SERVER,
-                "work-server",
+                "work-server discovery",
             )
             return parse_work_server_response(response)
         finally:
@@ -178,7 +207,7 @@ class X83CloudClient:
     async def _connect_locked(self) -> None:
         await self._close_locked()
         host, port = await self._get_work_endpoint()
-        reader, writer = await self._open_verified(host, port)
+        reader, writer = await self._open_verified(host, port, stage="352 work server")
         self._reader = reader
         self._writer = writer
         try:
@@ -187,7 +216,7 @@ class X83CloudClient:
             response = await self._wait_for_frame(
                 reader,
                 lambda frame: len(frame) > 16 and frame[16] == JOIN_WORK_SERVER,
-                "join",
+                "work-server join",
             )
             if not parse_join_response(response):
                 raise AuthenticationError("legacy cloud refused the persisted session")
@@ -228,19 +257,66 @@ class X83CloudClient:
             return None
 
     async def async_read_state(self) -> X83State:
-        """Read state, reconnecting at most once with the persisted token."""
+        """Read state and report changes in device connectivity."""
         async with self._lock:
-            for attempt in range(2):
-                try:
-                    return await self._read_state_locked()
-                except AuthenticationError:
-                    await self._close_locked()
-                    raise
-                except CannotConnectError:
-                    await self._close_locked()
-                    if attempt:
-                        raise
-            raise CannotConnectError("bounded X83 state read failed")
+            return await self._run_locked("state refresh", self._read_state_locked)
+
+    async def _run_locked(
+        self, operation_name: str, operation: Callable[[], Awaitable[X83State]]
+    ) -> X83State:
+        try:
+            return await self._with_reconnect_locked(operation_name, operation)
+        except AuthenticationError as error:
+            if not self._session_rejected:
+                _LOGGER.warning(
+                    "X83 %s: cloud rejected session (%s)", operation_name, error
+                )
+                self._session_rejected = True
+            if self._renew_session is None:
+                raise
+            self._token = await self._renew_session()
+        try:
+            return await self._with_reconnect_locked(operation_name, operation)
+        except AuthenticationError as error:
+            _LOGGER.warning(
+                "X83 %s: cloud rejected the newly issued session", operation_name
+            )
+            raise CannotConnectError("352 rejected the newly issued session") from error
+
+    async def _with_reconnect_locked(
+        self, operation_name: str, operation: Callable[[], Awaitable[X83State]]
+    ) -> X83State:
+        try:
+            try:
+                state = await operation()
+            except CannotConnectError as error:
+                if not self._reconnecting:
+                    _LOGGER.warning(
+                        "X83 %s: %s; reconnecting once", operation_name, error
+                    )
+                    self._reconnecting = True
+                await self._close_locked()
+                state = await operation()
+        except (
+            AuthenticationError,
+            CannotConnectError,
+            ProtocolError,
+            asyncio.CancelledError,
+        ):
+            await self._close_locked()
+            raise
+        if self._reconnecting:
+            _LOGGER.info("X83 %s recovered after a connection failure", operation_name)
+            self._reconnecting = False
+        if self._session_rejected:
+            _LOGGER.info("X83 %s recovered after a session rejection", operation_name)
+            self._session_rejected = False
+        if not state.online and self._last_online is not False:
+            _LOGGER.warning("X83 cloud reports the device offline")
+        elif state.online and self._last_online is False:
+            _LOGGER.info("X83 cloud reports the device online again")
+        self._last_online = state.online
+        return state
 
     async def async_set_power(self, power: bool) -> X83State:
         """Set power and return only a matching device-data readback."""
@@ -294,32 +370,43 @@ class X83CloudClient:
         control_name: str,
         error_type: type[ControlStateNotConfirmedError] = ControlStateNotConfirmedError,
     ) -> X83State:
-        """Send exactly three control/read rounds, then require device readback."""
+        """Retry absolute-value controls once if the work session drops."""
+        return await self._run_locked(
+            f"{control_name} control",
+            lambda: self._send_control_locked(
+                build_control, matches, control_name, error_type
+            )
+        )
+
+    async def _send_control_locked(
+        self,
+        build_control: Callable[[int], bytes],
+        matches: Callable[[X83State], bool],
+        control_name: str,
+        error_type: type[ControlStateNotConfirmedError],
+    ) -> X83State:
+        """Send three control/read rounds and require matching device readback."""
         await self._ensure_connected_locked()
         assert self._reader is not None
         assert self._writer is not None
-        try:
-            for round_index in range(3):
-                self._writer.write(build_control(self._next_index()))
-                self._writer.write(
-                    build_read_state_frame(self._fields, self._next_index())
-                )
-                await self._drain_writer(self._writer)
-                if round_index < 2:
-                    await asyncio.sleep(CONTROL_INTERVAL_SECONDS)
+        for round_index in range(3):
+            self._writer.write(build_control(self._next_index()))
+            self._writer.write(
+                build_read_state_frame(self._fields, self._next_index())
+            )
+            await self._drain_writer(self._writer)
+            if round_index < 2:
+                await asyncio.sleep(CONTROL_INTERVAL_SECONDS)
 
-            deadline = time.monotonic() + RESPONSE_TIMEOUT_SECONDS
-            for _ in range(MAX_SKIPPED_FRAMES):
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    break
-                frame = await self._receive_frame(self._reader, remaining)
-                state = self._try_parse_state(frame)
-                if state is not None and matches(state):
-                    return state
-        except (AuthenticationError, CannotConnectError, ProtocolError):
-            await self._close_locked()
-            raise
+        deadline = time.monotonic() + RESPONSE_TIMEOUT_SECONDS
+        for _ in range(MAX_SKIPPED_FRAMES):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            frame = await self._receive_frame(self._reader, remaining)
+            state = self._try_parse_state(frame)
+            if state is not None and matches(state):
+                return state
         raise error_type(
             f"X83 device-data frame did not confirm the requested {control_name} state"
         )

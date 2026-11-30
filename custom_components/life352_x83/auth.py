@@ -21,10 +21,12 @@ LEGACY_LIST_DEVICES_PATH = "/api2/device/getDeviceList"
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 HTTP_TIMEOUT_SECONDS = 20
 _PASSWORD_LOGIN_ATTEMPTED = False
-class X83Authenticator:
-    """Allow one password login for one explicit UI flow submission."""
 
-    def __init__(self, session: ClientSession, private_key: bytes) -> None:
+
+class X83Authenticator:
+    """Make at most one password request per authentication attempt."""
+
+    def __init__(self, session: ClientSession, private_key: bytes | None = None) -> None:
         self._session = session
         self._private_key = private_key
         self._login_attempted = False
@@ -46,13 +48,17 @@ class X83Authenticator:
                 timeout=HTTP_TIMEOUT_SECONDS,
             ) as response:
                 if response.status in {401, 403}:
-                    raise AuthenticationError(f"{stage}: authentication failed")
+                    raise AuthenticationError(
+                        f"{stage}: authentication rejected (HTTP {response.status})"
+                    )
                 if response.status != 200:
-                    raise CannotConnectError(f"{stage}: HTTP request failed")
+                    raise CannotConnectError(f"{stage}: HTTP {response.status}")
                 raw = await response.content.read(MAX_RESPONSE_BYTES + 1)
         except AuthenticationError:
             raise
-        except (ClientError, TimeoutError, OSError) as error:
+        except TimeoutError as error:
+            raise CannotConnectError(f"{stage}: HTTP request timed out") from error
+        except (ClientError, OSError) as error:
             raise CannotConnectError(f"{stage}: network or TLS error") from error
         if len(raw) > MAX_RESPONSE_BYTES:
             raise ProtocolError(f"{stage}: response is too large")
@@ -76,8 +82,39 @@ class X83Authenticator:
             raise AuthenticationError(
                 "this Home Assistant process already attempted one password login"
             )
-        self._login_attempted = True
+        if self._private_key is None:
+            raise ProtocolError("life352_x83 private credential is missing")
         _PASSWORD_LOGIN_ATTEMPTED = True
+        token = await self.async_login_for_token(account, password)
+
+        signature = sha1withrsa_sign(self._private_key, f"token={token}")
+        listing = await self._post_json(
+            f"https://{WIFI_HOST}{LEGACY_LIST_DEVICES_PATH}",
+            body=build_legacy_device_list_body(token, signature),
+            headers={
+                "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+                "User-Agent": "352Life/1.8.1",
+            },
+            stage="old-352 device list",
+        )
+        devices = listing.get("data")
+        if not isinstance(devices, list):
+            raise ProtocolError("old-352 device list has an invalid response")
+        candidates = [
+            item for item in devices if isinstance(item, dict) and is_x83_legacy_record(item)
+        ]
+        if len(candidates) != 1:
+            raise ProtocolError("shared account must contain exactly one X83")
+        return token, DeviceProtocolFields.from_legacy_record(candidates[0])
+
+    async def async_login_for_token(self, account: str, password: str) -> str:
+        """Obtain a token for an already-known account, without rediscovery."""
+        account = account.strip()
+        if not account or not password:
+            raise AuthenticationError("account and password are required")
+        if self._login_attempted:
+            raise AuthenticationError("this password login already ran")
+        self._login_attempted = True
 
         timestamp = str(int(time.time()))
         sign = hashlib.md5(
@@ -105,22 +142,4 @@ class X83Authenticator:
         if not isinstance(token, str) or not token:
             raise AuthenticationError("352 password login did not return an old-device session")
 
-        signature = sha1withrsa_sign(self._private_key, f"token={token}")
-        listing = await self._post_json(
-            f"https://{WIFI_HOST}{LEGACY_LIST_DEVICES_PATH}",
-            body=build_legacy_device_list_body(token, signature),
-            headers={
-                "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
-                "User-Agent": "352Life/1.8.1",
-            },
-            stage="old-352 device list",
-        )
-        devices = listing.get("data")
-        if not isinstance(devices, list):
-            raise ProtocolError("old-352 device list has an invalid response")
-        candidates = [
-            item for item in devices if isinstance(item, dict) and is_x83_legacy_record(item)
-        ]
-        if len(candidates) != 1:
-            raise ProtocolError("shared account must contain exactly one X83")
-        return token, DeviceProtocolFields.from_legacy_record(candidates[0])
+        return token

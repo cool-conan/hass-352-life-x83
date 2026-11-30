@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Awaitable, Callable
+from time import monotonic
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
@@ -39,7 +40,7 @@ class X83Coordinator(DataUpdateCoordinator[X83State]):
         except AuthenticationError as error:
             raise ConfigEntryAuthFailed from error
         except Air352Error as error:
-            raise UpdateFailed("X83 state refresh failed") from error
+            raise UpdateFailed(f"X83 state refresh failed: {error}") from error
 
     async def async_set_power(self, power: bool) -> None:
         await self._async_set_control(
@@ -54,6 +55,16 @@ class X83Coordinator(DataUpdateCoordinator[X83State]):
             "speed", lambda: self.client.async_set_speed(speed)
         )
 
+    async def async_set_manual_speed(self, speed: int) -> None:
+        """Switch to a manual speed through confirmed intermediate states."""
+        if type(speed) is not int or not 1 <= speed <= 6:
+            raise HomeAssistantError("X83 fan speed must be an integer from 1 to 6")
+        if self.data is None or not self.data.power:
+            await self.async_set_power(True)
+        if self.data is None or self.data.mode != 5:
+            await self.async_set_mode(5)
+        await self.async_set_speed(speed)
+
     async def async_set_light(self, light: bool) -> None:
         await self._async_set_control(
             "light", lambda: self.client.async_set_light(light)
@@ -64,13 +75,28 @@ class X83Coordinator(DataUpdateCoordinator[X83State]):
         control_name: str,
         run_control: Callable[[], Awaitable[X83State]],
     ) -> None:
+        started = monotonic()
         try:
             state = await run_control()
         except AuthenticationError as error:
-            raise ConfigEntryAuthFailed from error
-        except Air352Error as error:
+            self.config_entry.async_start_reauth(self.hass)
             raise HomeAssistantError(
-                f"X83 did not confirm the requested {control_name} state"
+                "352-life session was rejected. Reauthenticate the integration."
+            ) from error
+        except Air352Error as error:
+            _LOGGER.warning(
+                "X83 %s control failed after %.2f s: %s",
+                control_name,
+                monotonic() - started,
+                error,
+            )
+            raise HomeAssistantError(
+                f"X83 did not confirm the requested {control_name} state: {error}"
             ) from error
         # Client methods return only after a matching device-data frame.
         self.async_set_updated_data(state)
+        _LOGGER.info(
+            "X83 %s control confirmed by device in %.2f s",
+            control_name,
+            monotonic() - started,
+        )

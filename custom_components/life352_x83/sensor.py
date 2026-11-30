@@ -17,10 +17,7 @@ async def async_setup_entry(
     entry: ConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
-    coordinator = hass.data[DOMAIN][entry.entry_id]
-    async_add_entities(
-        [X83Pm25Sensor(coordinator, entry), X83SpeedSensor(coordinator, entry)]
-    )
+    async_add_entities([X83Pm25Sensor(hass.data[DOMAIN][entry.entry_id], entry)])
 
 
 class X83Pm25Sensor(X83Entity, SensorEntity):
@@ -35,26 +32,6 @@ class X83Pm25Sensor(X83Entity, SensorEntity):
     @property
     def native_value(self) -> int | None:
         return self.coordinator.data.pm25 if self.coordinator.data else None
-
-    @property
-    def available(self) -> bool:
-        return bool(
-            super().available
-            and self.coordinator.data
-            and self.coordinator.data.online
-        )
-
-
-class X83SpeedSensor(X83Entity, SensorEntity):
-    _attr_translation_key = "speed"
-    _attr_state_class = SensorStateClass.MEASUREMENT
-
-    def __init__(self, coordinator, entry: ConfigEntry) -> None:
-        super().__init__(coordinator, entry, "speed")
-
-    @property
-    def native_value(self) -> int | None:
-        return self.coordinator.data.speed if self.coordinator.data else None
 
     @property
     def available(self) -> bool:

@@ -9,10 +9,10 @@
 ## 功能
 
 - UI 配置与重新认证，无需编辑 YAML；
-- 电源与显示灯开关；
-- 自动、强力、睡眠、手动四种运行模式；
-- 1–6 档风速控制；
-- 在线状态、PM2.5 和当前风速档位；
+- 原生空气净化器 fan 主实体，聚合电源、模式和风速控制；
+- 自动、强力、睡眠三种 preset，手动模式通过 1–6 档风速表达；
+- 独立显示灯开关；
+- PM2.5 与在线诊断状态；
 - 断线后有限重连，认证失效时进入 reauth；
 - 所有控制等待设备状态回读，不做 optimistic update。
 
@@ -20,7 +20,7 @@
 
 ## 使用前准备
 
-请创建或使用一个已获得 X83 分享权限的备用成员账号，不要使用 owner 主账号。配置时的密码登录会使该账号在 352Life App 中的原登录态失效；Home Assistant 后续只复用会话 token，不会在后台自动重试密码登录。
+请创建或使用一个已获得 X83 分享权限的备用成员账号，不要使用 owner 主账号。配置时的密码登录会使该账号在 352Life App 中的原登录态失效；Home Assistant 平时复用已保存的会话 token。
 
 旧设备列表签名还需要从已审计 APK 生成部署私有凭据：
 
@@ -70,21 +70,30 @@ COPYFILE_DISABLE=1 tar --no-xattrs --exclude='._*' --exclude='__pycache__' \
 
 | 类型 | 实体 | 行为 |
 |---|---|---|
-| Switch | 电源 | 开机、关机；刷新失败后仍保留恢复入口 |
+| Fan | 空气净化器 | 开关、1–6 档风速，以及自动、强力和睡眠 preset；刷新失败后仍保留恢复入口 |
 | Switch | 显示灯 | 开启或关闭设备显示灯 |
-| Select | 运行模式 | 自动、强力、睡眠、手动 |
-| Number | 风速控制 | 1–6 档整数 |
-| Binary sensor | 连接状态 | 展示云端返回的设备在线状态 |
+| Binary sensor | 连接状态 | 诊断实体，展示云端返回的设备在线状态 |
 | Sensor | PM2.5 | 当前 PM2.5 |
-| Sensor | 风速档位 | 当前设备上报档位 |
 
-控制会按设备协议执行三轮发送，并且只在收到匹配的 device-data 状态后更新实体。超时、断线或回读不匹配时，操作会报错并保留上一次可信状态。
+控制会按设备协议执行三轮发送，并且只在收到匹配的 device-data 状态后更新实体。连接超时或断开时，操作会重连并补试一次。仍失败或始终等不到匹配回读时，操作会报错并保留上一次可信状态。
+
+## HomeKit Bridge
+
+fan 与 PM2.5 sensor 属于同一个 Home Assistant device。HomeKit Bridge 会据此将主实体自动映射为原生 `AirPurifier` accessory，并提供开关、Auto/Manual、RotationSpeed、PM2.5 和空气质量；强力与睡眠作为关联的 preset switches。显示灯仍作为独立 switch accessory。
+
+从旧实体模型升级后，原 power switch、mode select、speed number 和 speed sensor 不再注册。依赖这些旧 entity ID 的 dashboard 或 automation 需要手动改为新的 fan 实体。若 HomeKit Bridge 已缓存旧 switch accessory，可能还需要手动执行 `homekit.reset_accessory` 或重新添加 accessory。
+
+## 自动重新登录
+
+在“设置 → 设备与服务 → 352-life → 配置”里开启“自动重新登录”，输入当前共享账号的密码并保存。HA 在 352 云端明确拒绝旧会话时才会尝试重新登录。网络失败至少间隔 15 分钟重试，密码请求被拒绝则至少间隔一小时。重新登录会使同一账号在 352Life App 中的会话失效。
+
+密码保存在 `/config/.storage/life352_x83_credentials/login.<entry_id>`。集成校验目录和文件的所有者，并强制使用 `0700` 和 `0600` 权限。旧版本的密码文件会在加载时迁移，关闭选项或移除集成会删除该文件。密码以明文存储，能访问 HA 配置或备份的管理员仍可能读取。
 
 ## 故障排查
 
 - 无法加载 integration：确认 `/config/custom_components/life352_x83/manifest.json` 存在，并移除 `custom_components` 下的重复目录或 AppleDouble 文件。
 - `private credential ... missing/0600/digest`：检查私有凭据路径、文件类型、权限和摘要；不要打印文件内容。
-- `authentication failed/refused`：从集成页面发起“重新认证”，重新输入备用成员账号；集成不会自动密码重登。
+- `authentication failed/refused`：未开启自动重新登录时，从集成页面发起“重新认证”。已开启时，确认配置里的密码仍有效。
 - `state refresh failed`：检查 Home Assistant 到 `wifi.352air.com:11591` 的 DNS、TLS 和 TCP 连通性，等待下一次有界重连；不要关闭证书校验。
 - `did not confirm the requested ... state`：设备没有返回匹配状态，实体会保留上一次可信值；不要手工篡改实体 state。
 - reload/setup 长时间卡在连接关闭：检查 HA 到 352 云端的网络连接；integration 的 TLS close handshake 最多等待 1 秒。
@@ -108,7 +117,7 @@ PYTHONPYCACHEPREFIX=/tmp/x83-ha-pycache \
 
 - TLS 使用系统 CA 与 hostname verification；
 - 不发送异常登录 opcode `0x89`；
-- 每个 Home Assistant 进程最多尝试一次密码登录；
+- 手动发现流程每个 HA 进程最多尝试一次密码登录；自动重新登录需要单独启用，且只在旧会话被拒绝或缺失时尝试；
 - 不在日志或 diagnostics 中暴露凭据和设备标识；
 - 状态只能由真实设备回读更新。
 

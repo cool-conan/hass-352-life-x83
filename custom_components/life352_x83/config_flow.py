@@ -20,6 +20,7 @@ from .const import CONF_AIR_TOKEN, DOMAIN, INTEGRATION_NAME
 from .credentials import load_legacy_private_key
 from .errors import AuthenticationError, CannotConnectError, ProtocolError
 from .protocol import DeviceProtocolFields
+from .session import CONF_AUTO_RELOGIN, clear_renewal_delay, login_store
 
 
 def _schema(default_account: str = "") -> vol.Schema:
@@ -49,6 +50,12 @@ class X83ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     """Create one entry from a user-initiated password login."""
 
     VERSION = 1
+
+    @staticmethod
+    def async_get_options_flow(
+        config_entry: config_entries.ConfigEntry,
+    ) -> config_entries.OptionsFlow:
+        return X83OptionsFlow()
 
     async def _async_validate(
         self, user_input: dict[str, Any]
@@ -144,5 +151,55 @@ class X83ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         return self.async_show_form(
             step_id="reauth_confirm",
             data_schema=_schema(str(entry.data.get(CONF_USERNAME, ""))),
+            errors=errors,
+        )
+
+
+class X83OptionsFlow(config_entries.OptionsFlowWithReload):
+    """Set or remove the password used for automatic sign-in."""
+
+    async def async_step_init(
+        self, user_input: dict[str, Any] | None = None
+    ) -> config_entries.ConfigFlowResult:
+        entry = self.config_entry
+        store = login_store(self.hass, entry)
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            enabled = user_input[CONF_AUTO_RELOGIN]
+            password = user_input.get(CONF_PASSWORD)
+            username = entry.data[CONF_USERNAME]
+            if not enabled:
+                await store.async_remove()
+            elif password:
+                await store.async_save(
+                    {CONF_USERNAME: username, CONF_PASSWORD: password}
+                )
+            else:
+                credentials = await store.async_load()
+                if not credentials or credentials.get(CONF_USERNAME) != username:
+                    errors[CONF_PASSWORD] = "password_required"
+            if not errors:
+                if password or not enabled:
+                    clear_renewal_delay(self.hass, entry)
+                return self.async_create_entry(
+                    title="",
+                    data={**entry.options, CONF_AUTO_RELOGIN: enabled}
+                )
+        return self.async_show_form(
+            step_id="init",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(
+                        CONF_AUTO_RELOGIN,
+                        default=entry.options.get(CONF_AUTO_RELOGIN, False),
+                    ): bool,
+                    vol.Optional(CONF_PASSWORD): TextSelector(
+                        TextSelectorConfig(
+                            type=TextSelectorType.PASSWORD,
+                            autocomplete="current-password",
+                        )
+                    ),
+                }
+            ),
             errors=errors,
         )

@@ -4,7 +4,7 @@ from datetime import timedelta
 
 DOMAIN = "life352_x83"
 INTEGRATION_NAME = "352-life"
-PLATFORMS = ["switch", "select", "number", "sensor", "binary_sensor"]
+PLATFORMS = ["fan", "switch", "sensor", "binary_sensor"]
 
 CONF_AIR_TOKEN = "air_token"
 CONF_DEVICE_MAC = "device_mac"

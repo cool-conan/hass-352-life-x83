@@ -1,4 +1,4 @@
-"""Power and display-light switches for the 352 X83."""
+"""Display-light switch for the 352 X83."""
 
 from __future__ import annotations
 
@@ -16,37 +16,7 @@ async def async_setup_entry(
     entry: ConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
-    coordinator = hass.data[DOMAIN][entry.entry_id]
-    async_add_entities(
-        [X83PowerSwitch(coordinator, entry), X83LightSwitch(coordinator, entry)]
-    )
-
-
-class X83PowerSwitch(X83Entity, SwitchEntity):
-    """Expose power without optimistic updates."""
-
-    _attr_translation_key = "power"
-    _attr_device_class = SwitchDeviceClass.SWITCH
-
-    def __init__(self, coordinator, entry: ConfigEntry) -> None:
-        super().__init__(coordinator, entry, "power")
-
-    @property
-    def is_on(self) -> bool | None:
-        return self.coordinator.data.power if self.coordinator.data else None
-
-    @property
-    def available(self) -> bool:
-        # Keep the recovery action reachable after a transient refresh failure
-        # or an explicit offline response. The client still requires real
-        # device-data readback before changing the state.
-        return self.coordinator.data is not None
-
-    async def async_turn_on(self, **kwargs) -> None:
-        await self.coordinator.async_set_power(True)
-
-    async def async_turn_off(self, **kwargs) -> None:
-        await self.coordinator.async_set_power(False)
+    async_add_entities([X83LightSwitch(hass.data[DOMAIN][entry.entry_id], entry)])
 
 
 class X83LightSwitch(X83Entity, SwitchEntity):

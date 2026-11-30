@@ -6,6 +6,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 
 from .const import DOMAIN
+from .session import CONF_AUTO_RELOGIN
 
 
 async def async_get_config_entry_diagnostics(
@@ -22,8 +23,8 @@ async def async_get_config_entry_diagnostics(
         "transport": {
             "kind": "legacy-cloud-tls-tcp",
             "certificate_verification": True,
-            "password_login_on_entry_load": False,
-            "automatic_password_relogin": False,
+            "uses_persisted_session_first": True,
+            "automatic_password_relogin": entry.options.get(CONF_AUTO_RELOGIN, False),
             "abnormal_login_frame_sent": False,
             "control_rounds": 3,
             "control_requires_device_readback": True,
