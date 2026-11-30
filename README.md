@@ -1,126 +1,86 @@
-# 352-life for Home Assistant
+# 352 X83 空气净化器 · Home Assistant 集成
 
-`352-life` 是面向 352 X83 空气净化器的 Home Assistant custom integration，通过 352Life 旧云端协议读取设备状态并控制电源、显示灯、运行模式和风速。
+把 352 X83 接入 Home Assistant 后，可以开关净化器、调风速、切换自动／强力／睡眠模式、单独关闭显示灯，也可以读取 PM2.5 和设备在线状态。
 
-这是非官方社区项目，与 352 品牌方无隶属或背书关系。
+这是一个非官方集成，目前只支持 **X83**。集成通过 352Life 的云服务控制设备，Home Assistant 需要能访问 352 的服务器。已在 Home Assistant 2026.10.2 上验证。
 
-源码仓库：<https://github.com/cool-conan/hass-352-life-x83>
+## 安装前准备
 
-## 功能
+- **一个 352Life 备用账号。** 用主账号在 352Life App 里把净化器分享给备用账号。备用账号下要能看到这台 X83，且只有一台 X83。Home Assistant 登录时会让**同一账号**在 352Life App 里的登录失效，日常使用 App 可以继续用主账号。
+- **项目脚本支持的 352Life Android 安装包。** 352 的旧接口要求签名，脚本会从指定的 352Life 1.8.1 安装包生成签名文件。同为 1.8.1 的安装包也可能不同，可以用 [脚本](scripts/create_private_credentials.py) 中的 `APK_SHA256` 核对。
 
-- UI 配置与重新认证，无需编辑 YAML；
-- 原生空气净化器 fan 主实体，聚合电源、模式和风速控制；
-- 自动、强力、睡眠三种 preset，手动模式通过 1–6 档风速表达；
-- 独立显示灯开关；
-- PM2.5 与在线诊断状态；
-- 断线后有限重连，认证失效时进入 reauth；
-- 所有控制等待设备状态回读，不做 optimistic update。
+## 手动安装
 
-支持型号：`X83`。集成显示名称为 `352-life`，domain 为 `life352_x83`。
+### 1. 下载代码，生成签名文件
 
-## 使用前准备
-
-请创建或使用一个已获得 X83 分享权限的备用成员账号，不要使用 owner 主账号。配置时的密码登录会使该账号在 352Life App 中的原登录态失效；Home Assistant 平时复用已保存的会话 token。
-
-旧设备列表签名还需要从已审计 APK 生成部署私有凭据：
+在装有 Git 和 Python 3 的电脑上运行。把示例中的 APK 路径换成你手上的文件路径。
 
 ```bash
-gh repo clone cool-conan/hass-352-life-x83
+git clone https://github.com/cool-conan/hass-352-life-x83.git
 cd hass-352-life-x83
-python3 scripts/create_private_credentials.py
+python3 scripts/create_private_credentials.py --apk "/path/to/352Life.apk"
 ```
 
-如果 APK 不在默认的 `~/Downloads` 或文件名不同，请显式指定：
+成功后，仓库下会出现 `private/life352_x83_private.json`。这是给 352 接口签名用的文件，请留在自己的设备上。
 
-```bash
-python3 scripts/create_private_credentials.py --apk /path/to/352Life.apk
-```
+### 2. 复制文件到 Home Assistant
 
-脚本生成 Git ignored 文件：
+下表里的 `/config` 指 Home Assistant 的配置目录，也就是放 `configuration.yaml` 的地方。Docker 安装需要找到宿主机上挂载到 `/config` 的目录。`.storage` 是隐藏目录。
 
-```text
-private/life352_x83_private.json
-```
+| 从下载的仓库复制 | 放到 Home Assistant |
+| --- | --- |
+| 整个 `custom_components/life352_x83/` 目录 | `/config/custom_components/life352_x83/` |
+| `private/life352_x83_private.json` | `/config/.storage/life352_x83_private.json` |
 
-部署时将其复制到：
+复制后确认 `manifest.json` 就在 `/config/custom_components/life352_x83/` 下。把签名文件的权限设为 `0600`，并确认运行 Home Assistant 的用户能读到它。
 
-```text
-/config/.storage/life352_x83_private.json
-```
+### 3. 在 Home Assistant 里登录
 
-文件必须是普通文件、权限为 `0600`，并且 Home Assistant 进程可读。不要把文件内容提交到 Git 或粘贴到日志中。
+重启 Home Assistant，打开「设置 → 设备与服务 → 添加集成」，搜索 **352-life**，输入备用账号的手机号和密码。添加成功后，「352-life」下面会出现空气净化器、显示灯光、PM2.5 和连接状态四个实体。
 
-## 全新安装
+## 日常使用
 
-1. 确认 Home Assistant 的真实 `/config` 挂载路径。
-2. 将 `custom_components/life352_x83/` 复制到 `/config/custom_components/life352_x83/`。
-3. 将私有凭据复制到 `/config/.storage/life352_x83_private.json` 并设为 `0600`。
-4. 确认 `/config/custom_components/` 下只有一个 `life352_x83` 目录，并且没有 `._life352_x83` 等 AppleDouble 文件。
-5. 由 Home Assistant 管理员手动重启实例以加载新组件。
-6. 打开“设置 → 设备与服务 → 添加集成”，搜索 `352-life`，输入备用成员账号的手机号码和密码。
+净化器实体负责开关、1–6 档风速和模式切换。显示灯光是单独的开关，可以放进仪表盘或自动化。Home Assistant 收到设备确认后才更新控制状态。遇到连接超时或断开，插件会重连并补试一次。
 
-从 macOS 复制组件时，应禁用扩展属性并排除缓存文件：
+### 登录过期和自动续登
 
-```bash
-COPYFILE_DISABLE=1 tar --no-xattrs --exclude='._*' --exclude='__pycache__' \
-  -cf - -C custom_components life352_x83
-```
+默认情况下，登录过期后可以在「设置 → 设备与服务 → 352-life」里点「重新认证」。
 
-## 实体
+想让 Home Assistant 自动处理，可以打开「352-life → 配置」，开启「自动重新登录」，再输入一次备用账号密码。日常控制沿用已保存的登录会话。352 云端拒绝旧会话，或本地缺少会话时，插件才会尝试用密码重新登录。普通断线会先重连。网络原因导致自动登录失败时，至少等 15 分钟再试。如果 352 拒绝密码登录请求，至少等 1 小时。
 
-| 类型 | 实体 | 行为 |
-|---|---|---|
-| Fan | 空气净化器 | 开关、1–6 档风速，以及自动、强力和睡眠 preset；刷新失败后仍保留恢复入口 |
-| Switch | 显示灯 | 开启或关闭设备显示灯 |
-| Binary sensor | 连接状态 | 诊断实体，展示云端返回的设备在线状态 |
-| Sensor | PM2.5 | 当前 PM2.5 |
+开启后，密码会以明文保存在 Home Assistant 的 `/config/.storage/life352_x83_credentials/` 下。目录权限为 `0700`，密码文件权限为 `0600`。能读取 Home Assistant 配置或备份的管理员仍可能看到密码。升级时会迁移旧密码文件。关掉自动续登或删除集成会删除密码文件。
 
-控制会按设备协议执行三轮发送，并且只在收到匹配的 device-data 状态后更新实体。连接超时或断开时，操作会重连并补试一次。仍失败或始终等不到匹配回读时，操作会报错并保留上一次可信状态。
+### 接入 Apple 家庭
 
-## HomeKit Bridge
+通过 Home Assistant 的 HomeKit Bridge，可以把净化器作为空气净化器配件添加到 Apple 家庭，控制开关、切换自动和手动、调风速，也可以查看 PM2.5 和空气质量。强力和睡眠各有一个开关，显示灯光也可以单独桥接。
 
-fan 与 PM2.5 sensor 属于同一个 Home Assistant device。HomeKit Bridge 会据此将主实体自动映射为原生 `AirPurifier` accessory，并提供开关、Auto/Manual、RotationSpeed、PM2.5 和空气质量；强力与睡眠作为关联的 preset switches。显示灯仍作为独立 switch accessory。
+如果从早期版本升级，仪表盘和自动化里引用的旧电源、模式、风速实体需要改成新的净化器实体。Apple 家庭里如果还留着旧配件，可以在 Home Assistant 运行 `homekit.reset_accessory`，或重新添加对应配件。
 
-从旧实体模型升级后，原 power switch、mode select、speed number 和 speed sensor 不再注册。依赖这些旧 entity ID 的 dashboard 或 automation 需要手动改为新的 fan 实体。若 HomeKit Bridge 已缓存旧 switch accessory，可能还需要手动执行 `homekit.reset_accessory` 或重新添加 accessory。
+## 常见问题
 
-## 自动重新登录
+| 看到的现象 | 可以先检查什么 |
+| --- | --- |
+| 添加集成时搜不到「352-life」 | 检查安装目录有没有多嵌套一层，确认直接打开 `/config/custom_components/life352_x83/manifest.json` 能看到文件，再重启 Home Assistant。 |
+| 提示签名文件缺失或无效 | 检查文件是否放到了 `/config/.storage/life352_x83_private.json`、权限是否为 `0600`，以及 Home Assistant 是否能读到它。如果脚本提示 APK 校验不符，需要换用支持的安装包。 |
+| 登录成功，但找不到净化器 | 用备用账号登录 App，确认账号能看到共享的 X83，且只看到一台 X83。 |
+| 提示身份验证过期 | 在集成页面重新认证。如果已开启自动续登，先确认保存的密码仍有效，再看日志里的重试间隔。 |
+| 一直离线或刷新失败 | 先确认净化器在 352Life App 里是否在线，再检查 Home Assistant 能否连接 `wifi.352air.com:11591`。 |
+| 点了开关，状态没有变 | 插件需要等到净化器回报所请求的状态。日志里如果出现 `did not confirm`，表示这次没有收到确认，可以先检查设备实际状态。 |
 
-在“设置 → 设备与服务 → 352-life → 配置”里开启“自动重新登录”，输入当前共享账号的密码并保存。HA 在 352 云端明确拒绝旧会话时才会尝试重新登录。网络失败至少间隔 15 分钟重试，密码请求被拒绝则至少间隔一小时。重新登录会使同一账号在 352Life App 中的会话失效。
+排查时可以在「设置 → 系统 → 日志」搜索 `life352_x83`。分享日志或诊断文件前，请检查其中有没有账号、密码、会话令牌或签名文件内容。
 
-密码保存在 `/config/.storage/life352_x83_credentials/login.<entry_id>`。集成校验目录和文件的所有者，并强制使用 `0700` 和 `0600` 权限。旧版本的密码文件会在加载时迁移，关闭选项或移除集成会删除该文件。密码以明文存储，能访问 HA 配置或备份的管理员仍可能读取。
-
-## 故障排查
-
-- 无法加载 integration：确认 `/config/custom_components/life352_x83/manifest.json` 存在，并移除 `custom_components` 下的重复目录或 AppleDouble 文件。
-- `private credential ... missing/0600/digest`：检查私有凭据路径、文件类型、权限和摘要；不要打印文件内容。
-- `authentication failed/refused`：未开启自动重新登录时，从集成页面发起“重新认证”。已开启时，确认配置里的密码仍有效。
-- `state refresh failed`：检查 Home Assistant 到 `wifi.352air.com:11591` 的 DNS、TLS 和 TCP 连通性，等待下一次有界重连；不要关闭证书校验。
-- `did not confirm the requested ... state`：设备没有返回匹配状态，实体会保留上一次可信值；不要手工篡改实体 state。
-- reload/setup 长时间卡在连接关闭：检查 HA 到 352 云端的网络连接；integration 的 TLS close handshake 最多等待 1 秒。
-
-diagnostics 不应包含账号、密码、token、MAC、authCode、设备名、工作服务器 endpoint、原始 frame 或私钥。如发现这些内容，请不要分享 diagnostics。
+手动登录每次启动 Home Assistant 后只会向 352 发出一次密码请求。如果请求已经失败，先检查账号和密码，再重启后重试。
 
 ## 卸载
 
-先在“设置 → 设备与服务”中删除 `352-life` config entry，确认实体已移除后，再删除 `/config/custom_components/life352_x83`。私有凭据需要单独删除；删除前请确认没有其他部署仍在使用。
+在「设置 → 设备与服务」删除「352-life」，然后删除 `/config/custom_components/life352_x83/`。如果这套部署不再使用签名文件，也可以单独删除 `/config/.storage/life352_x83_private.json`。
 
-## 本地验证
+## 开发与测试
 
-在已安装 Home Assistant 2026.10.2 的 Python 环境中运行：
+在装有 Home Assistant 2026.10.2 的 Python 环境中，从仓库根目录运行。要跑 HomeKit 测试，还需要安装 Home Assistant 的 HomeKit Bridge 依赖。
 
 ```bash
-PYTHONPYCACHEPREFIX=/tmp/x83-ha-pycache \
-  python -m unittest discover -s tests -v
+python -m unittest discover -s tests -v
 ```
 
-## 安全边界
-
-- TLS 使用系统 CA 与 hostname verification；
-- 不发送异常登录 opcode `0x89`；
-- 手动发现流程每个 HA 进程最多尝试一次密码登录；自动重新登录需要单独启用，且只在旧会话被拒绝或缺失时尝试；
-- 不在日志或 diagnostics 中暴露凭据和设备标识；
-- 状态只能由真实设备回读更新。
-
-## License
-
-[MIT](LICENSE)
+[MIT License](LICENSE)
