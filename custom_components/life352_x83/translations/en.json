@@ -3,6 +3,20 @@
   "config": {
     "step": {
       "user": {
+        "title": "Choose a connection method",
+        "description": "Local mode uses the purifier’s IP address. Cloud mode uses a shared 352Life account.",
+        "data": {
+          "connection": "Connection method"
+        }
+      },
+      "lan": {
+        "title": "Set up a local connection",
+        "data": {
+          "lan_host": "Purifier’s local IPv4 address",
+          "device_mac": "MAC address"
+        }
+      },
+      "cloud": {
         "title": "Set up 352-life",
         "description": "Logging in invalidates the existing 352Life App session for this account. Use a spare member account to which the device has been shared.",
         "data": {
@@ -25,7 +39,9 @@
       "invalid_device": "The account does not contain exactly one valid X83.",
       "wrong_device": "This account resolves to a different X83.",
       "missing_private_credentials": "The deployment-only private credential file is missing or invalid.",
-      "unknown": "Unexpected error. Check the Home Assistant logs."
+      "unknown": "Unexpected error. Check the Home Assistant logs.",
+      "cannot_connect_lan": "No local state reply from this X83. Check its IP address, network and UDP port 11530.",
+      "invalid_lan_address": "Enter a valid local IPv4 address and device MAC address."
     },
     "abort": {
       "already_configured": "This X83 is already configured.",
@@ -35,28 +51,76 @@
   "options": {
     "step": {
       "init": {
+        "title": "Choose a connection method",
+        "description": "Local mode uses the purifier’s IP address. Cloud mode uses a shared 352Life account.",
+        "data": {
+          "connection": "Connection method"
+        }
+      },
+      "lan": {
+        "title": "Set up a local connection",
+        "description": "Uses this device’s existing MAC address. Saving first checks whether its state can be read.",
+        "data": {
+          "lan_host": "Purifier’s local IPv4 address"
+        }
+      },
+      "cloud": {
         "title": "Automatic sign-in",
         "description": "When the 352 cloud rejects a session, Home Assistant signs in using the saved password. Signing in invalidates the 352Life App session for this account. Leave the password blank to keep the saved password. Turning this option off removes the saved password.",
         "data": {
           "auto_relogin": "Automatically sign in again",
           "password": "Password for the configured member account"
         }
+      },
+      "cloud_login": {
+        "title": "Set up 352-life",
+        "description": "Logging in invalidates the existing 352Life App session for this account. Use a spare member account to which the device has been shared.",
+        "data": {
+          "username": "Phone number",
+          "password": "Password"
+        }
       }
     },
     "error": {
-      "password_required": "Enter the member account password to enable automatic sign-in."
+      "password_required": "Enter the member account password to enable automatic sign-in.",
+      "cannot_connect_lan": "No local state reply from this X83. Check its IP address, network and UDP port 11530.",
+      "invalid_lan_address": "Enter a valid local IPv4 address and device MAC address.",
+      "invalid_auth": "The shared test account was rejected.",
+      "cannot_connect": "Could not connect to the verified 352 cloud service.",
+      "invalid_device": "The account does not contain exactly one valid X83.",
+      "wrong_device": "This account resolves to a different X83.",
+      "missing_private_credentials": "The deployment-only private credential file is missing or invalid.",
+      "unknown": "Unexpected error. Check the Home Assistant logs."
     }
   },
   "entity": {
     "fan": {
-      "air_purifier": { "name": "Air purifier" }
+      "air_purifier": {
+        "name": "Air purifier"
+      }
     },
     "switch": {
-      "light": { "name": "Display light" }
+      "light": {
+        "name": "Display light"
+      }
     },
     "sensor": {
-      "pm25": { "name": "PM2.5" }
+      "pm25": {
+        "name": "PM2.5"
+      }
     },
-    "binary_sensor": { "online": { "name": "Connectivity" } }
+    "binary_sensor": {
+      "online": {
+        "name": "Connectivity"
+      }
+    }
+  },
+  "selector": {
+    "connection": {
+      "options": {
+        "lan": "Local network",
+        "cloud": "Cloud"
+      }
+    }
   }
 }

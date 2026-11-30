@@ -65,6 +65,16 @@ class HomeAssistantCompatibilityTest(unittest.IsolatedAsyncioTestCase):
         result = await flow.async_step_user()
         self.assertEqual(result["type"], FlowResultType.FORM)
         self.assertEqual(result["step_id"], "user")
+        [(choice, _)] = result["data_schema"].schema.items()
+        self.assertEqual(choice.default(), "lan")
+        self.assertEqual(
+            (await flow.async_step_user({"connection": "lan"}))["step_id"],
+            "lan",
+        )
+        self.assertEqual(
+            (await flow.async_step_user({"connection": "cloud"}))["step_id"],
+            "cloud",
+        )
 
     async def test_platform_setup_creates_entities_and_offline_is_representable(self):
         state = X83State(
@@ -125,19 +135,85 @@ class HomeAssistantCompatibilityTest(unittest.IsolatedAsyncioTestCase):
     async def test_options_do_not_save_password_in_config_entry(self):
         flow = X83OptionsFlow()
         flow.hass = SimpleNamespace(data={})
-        entry = SimpleNamespace(options={}, data={"username": "member"}, entry_id="entry")
+        entry = SimpleNamespace(
+            options={}, data={"username": "member", "air_token": "fixture"}, entry_id="entry"
+        )
         store = SimpleNamespace(async_save=mock.AsyncMock(), async_remove=mock.AsyncMock())
         with (
             mock.patch.object(X83OptionsFlow, "config_entry", entry),
             mock.patch("custom_components.life352_x83.config_flow.login_store", return_value=store),
         ):
-            result = await flow.async_step_init({"auto_relogin": True, "password": "fixture"})
-            self.assertEqual(result["data"], {"auto_relogin": True})
+            result = await flow.async_step_cloud({"auto_relogin": True, "password": "fixture"})
+            self.assertEqual(result["data"], {"auto_relogin": True, "connection": "cloud"})
             store.async_save.assert_awaited_once_with(
                 {"username": "member", "password": "fixture"}
             )
-            await flow.async_step_init({"auto_relogin": False})
+            await flow.async_step_cloud({"auto_relogin": False})
             store.async_remove.assert_awaited_once()
+
+    async def test_existing_entry_switches_to_lan_via_options_without_replacing_it(self):
+        flow = X83OptionsFlow()
+        flow.hass = SimpleNamespace(data={})
+        entry = SimpleNamespace(
+            options={"auto_relogin": True},
+            data={
+                "username": "member",
+                "air_token": "fixture",
+                "device_mac": "001122334455",
+                "company_code": 0xF1,
+                "device_type": 2,
+                "auth_code": 0x0504,
+            },
+            entry_id="entry",
+            unique_id="existing-device-id",
+        )
+        with (
+            mock.patch.object(X83OptionsFlow, "config_entry", entry),
+            mock.patch("custom_components.life352_x83.config_flow._validate_lan") as validate,
+        ):
+            validate.return_value.host = "192.168.1.55"
+            choice = await flow.async_step_init()
+            [(marker, _)] = choice["data_schema"].schema.items()
+            self.assertEqual(marker.default(), "lan")
+            self.assertEqual(
+                (await flow.async_step_init({"connection": "lan"}))["step_id"],
+                "lan",
+            )
+            result = await flow.async_step_lan({"lan_host": "192.168.1.55"})
+        self.assertEqual(result["data"], {
+            "auto_relogin": True, "connection": "lan", "lan_host": "192.168.1.55"
+        })
+        self.assertEqual(entry.unique_id, "existing-device-id")
+        self.assertEqual(entry.data["air_token"], "fixture")
+
+    async def test_local_entry_setup_needs_no_cloud_credentials(self):
+        entry = SimpleNamespace(
+            entry_id="entry",
+            options={},
+            data={
+                "connection": "lan",
+                "lan_host": "192.168.1.55",
+                "device_mac": "001122334455",
+                "company_code": 0xF1,
+                "device_type": 2,
+                "auth_code": 0x0504,
+            },
+        )
+        hass = SimpleNamespace(
+            data={},
+            config_entries=SimpleNamespace(async_forward_entry_setups=mock.AsyncMock()),
+        )
+        with (
+            mock.patch("custom_components.life352_x83.lan.X83LocalClient") as local,
+            mock.patch("custom_components.life352_x83.client.X83CloudClient") as cloud,
+            mock.patch("custom_components.life352_x83.coordinator.X83Coordinator") as coordinator,
+        ):
+            coordinator.return_value.async_config_entry_first_refresh = mock.AsyncMock()
+            self.assertTrue(await integration_module.async_setup_entry(hass, entry))
+        local.assert_called_once()
+        self.assertEqual(local.call_args.args[0], "192.168.1.55")
+        cloud.assert_not_called()
+        self.assertIs(hass.data[DOMAIN]["entry"], coordinator.return_value)
 
     async def test_renewal_updates_token_and_limits_attempts_across_reloads(self):
         config_entries = SimpleNamespace(async_update_entry=mock.Mock())

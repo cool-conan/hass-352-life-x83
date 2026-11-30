@@ -14,6 +14,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from .client import X83CloudClient
 from .const import DOMAIN, UPDATE_INTERVAL
 from .errors import Air352Error, AuthenticationError
+from .lan import X83LocalClient
 from .protocol import X83State
 
 _LOGGER = logging.getLogger(__name__)
@@ -23,7 +24,10 @@ class X83Coordinator(DataUpdateCoordinator[X83State]):
     """Serialize refresh and control through one X83 client."""
 
     def __init__(
-        self, hass: HomeAssistant, entry: ConfigEntry, client: X83CloudClient
+        self,
+        hass: HomeAssistant,
+        entry: ConfigEntry,
+        client: X83CloudClient | X83LocalClient,
     ) -> None:
         super().__init__(
             hass,

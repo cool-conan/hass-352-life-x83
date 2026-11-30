@@ -3,6 +3,20 @@
   "config": {
     "step": {
       "user": {
+        "title": "选择连接方式",
+        "description": "局域网需要净化器的 IP 地址。云端需要 352Life 共享账号。",
+        "data": {
+          "connection": "连接方式"
+        }
+      },
+      "lan": {
+        "title": "配置局域网连接",
+        "data": {
+          "lan_host": "净化器的局域网 IPv4 地址",
+          "device_mac": "MAC 地址"
+        }
+      },
+      "cloud": {
         "title": "配置 352-life",
         "description": "登录后，原设备上的 352Life App 登录态会失效。建议使用备用的设备共享成员账号进行登录。",
         "data": {
@@ -25,7 +39,9 @@
       "invalid_device": "账号下没有且仅有一台有效 X83。",
       "wrong_device": "该账号对应的是另一台 X83。",
       "missing_private_credentials": "部署私有凭据文件缺失或无效。",
-      "unknown": "发生未知错误，请检查 Home Assistant 日志。"
+      "unknown": "发生未知错误，请检查 Home Assistant 日志。",
+      "cannot_connect_lan": "未收到这台 X83 的局域网状态回包。请检查 IP、网络和 UDP 11530。",
+      "invalid_lan_address": "请输入有效的局域网 IPv4 地址和设备 MAC 地址。"
     },
     "abort": {
       "already_configured": "这台 X83 已配置。",
@@ -35,28 +51,76 @@
   "options": {
     "step": {
       "init": {
+        "title": "选择连接方式",
+        "description": "局域网需要净化器的 IP 地址。云端需要 352Life 共享账号。",
+        "data": {
+          "connection": "连接方式"
+        }
+      },
+      "lan": {
+        "title": "配置局域网连接",
+        "description": "沿用当前设备的 MAC 地址。保存前会读取一次状态。",
+        "data": {
+          "lan_host": "净化器的局域网 IPv4 地址"
+        }
+      },
+      "cloud": {
         "title": "自动重新登录",
         "description": "打开后，352 云端拒绝旧会话时，Home Assistant 会用保存的密码重新登录。重新登录会使同一账号在 352Life App 中的会话失效。已保存密码时，留空可继续使用该密码。关闭会删除保存的密码。",
         "data": {
           "auto_relogin": "自动重新登录",
           "password": "当前共享账号的密码"
         }
+      },
+      "cloud_login": {
+        "title": "配置 352-life",
+        "description": "登录后，原设备上的 352Life App 登录态会失效。建议使用备用的设备共享成员账号进行登录。",
+        "data": {
+          "username": "手机号码",
+          "password": "密码"
+        }
       }
     },
     "error": {
-      "password_required": "首次开启时请输入当前共享账号的密码。"
+      "password_required": "首次开启时请输入当前共享账号的密码。",
+      "cannot_connect_lan": "未收到这台 X83 的局域网状态回包。请检查 IP、网络和 UDP 11530。",
+      "invalid_lan_address": "请输入有效的局域网 IPv4 地址和设备 MAC 地址。",
+      "invalid_auth": "共享测试账号认证失败。",
+      "cannot_connect": "无法连接到已验证证书的 352 云服务。",
+      "invalid_device": "账号下没有且仅有一台有效 X83。",
+      "wrong_device": "该账号对应的是另一台 X83。",
+      "missing_private_credentials": "部署私有凭据文件缺失或无效。",
+      "unknown": "发生未知错误，请检查 Home Assistant 日志。"
     }
   },
   "entity": {
     "fan": {
-      "air_purifier": { "name": "空气净化器" }
+      "air_purifier": {
+        "name": "空气净化器"
+      }
     },
     "switch": {
-      "light": { "name": "显示灯光" }
+      "light": {
+        "name": "显示灯光"
+      }
     },
     "sensor": {
-      "pm25": { "name": "PM2.5" }
+      "pm25": {
+        "name": "PM2.5"
+      }
     },
-    "binary_sensor": { "online": { "name": "连接状态" } }
+    "binary_sensor": {
+      "online": {
+        "name": "连接状态"
+      }
+    }
+  },
+  "selector": {
+    "connection": {
+      "options": {
+        "lan": "局域网",
+        "cloud": "云端"
+      }
+    }
   }
 }

@@ -6,6 +6,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 
 from .const import DOMAIN
+from .lan import X83LocalClient
 from .session import CONF_AUTO_RELOGIN
 
 
@@ -14,13 +15,16 @@ async def async_get_config_entry_diagnostics(
 ) -> dict:
     coordinator = hass.data[DOMAIN][entry.entry_id]
     state = coordinator.data
+    local = isinstance(coordinator.client, X83LocalClient)
     return {
         "entry": {
             "version": entry.version,
             "state": entry.state.value,
             "title": "352-life",
         },
-        "transport": {
+        "transport": {"kind": "local-udp", "control_requires_device_readback": True}
+        if local
+        else {
             "kind": "legacy-cloud-tls-tcp",
             "certificate_verification": True,
             "uses_persisted_session_first": True,
